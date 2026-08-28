@@ -416,8 +416,8 @@ impl<'a> Decoder for Cr3Decoder<'a> {
     Ok(img)
   }
 
-  /// Extract preview image embedded in CR3
-  fn preview_image(&self, file: &RawSource, params: &RawDecodeParams) -> Result<Option<DynamicImage>> {
+  /// Extract the original JPEG preview bytes embedded in CR3.
+  fn preview_jpeg(&self, file: &RawSource, params: &RawDecodeParams) -> Result<Option<Vec<u8>>> {
     if rawler_ignore_previews() {
       return Err(RawlerError::DecoderFailed("Unable to extract preview image".into()));
     }
@@ -453,15 +453,26 @@ impl<'a> Decoder for Cr3Decoder<'a> {
       .subview(offset as u64, size as u64)
       .map_err(|e| RawlerError::with_io_error("CR3: failed to read full image data", file.path(), e))?;
 
-    match image::load_from_memory_with_format(buf, image::ImageFormat::Jpeg) {
-      Ok(img) => Ok(Some(img)),
-      Err(e) => {
-        warn!(
-          "CR3 preview trak {} sample {} contains no JPEG preview, is it PQ/HEIF? Error: {}",
-          preview_trak_id, sample_idx, e
-        );
-        Ok(None)
-      }
+    if !buf.starts_with(&[0xff, 0xd8]) {
+      warn!("CR3 preview trak {} sample {} is not JPEG, is it PQ/HEIF?", preview_trak_id, sample_idx);
+      return Ok(None);
+    }
+
+    Ok(Some(buf.to_vec()))
+  }
+
+  /// Extract and decode the preview image embedded in CR3.
+  fn preview_image(&self, file: &RawSource, params: &RawDecodeParams) -> Result<Option<DynamicImage>> {
+    let sample_idx = params.image_index;
+    match self.preview_jpeg(file, params)? {
+      Some(buf) => match image::load_from_memory_with_format(&buf, image::ImageFormat::Jpeg) {
+        Ok(img) => Ok(Some(img)),
+        Err(e) => {
+          warn!("CR3 preview sample {} failed to decode as JPEG: {}", sample_idx, e);
+          Ok(None)
+        }
+      },
+      None => Ok(None),
     }
   }
 
